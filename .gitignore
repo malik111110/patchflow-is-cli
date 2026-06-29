@@ -1,0 +1,18 @@
+# Build artifacts
+/patchflow-image-scanner
+/patchflow-image-scanner.exe
+/dist/
+
+# Local environment / caches
+.env
+.patchflow/cache/
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# Editor noise
+*.swp
+*.swo
+.idea/
+.vscode/

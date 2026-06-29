@@ -1,0 +1,8 @@
+# Slim Dockerfile used by goreleaser docker builds. goreleaser injects the
+# pre-built static binary via its docker context, so no toolchain is needed.
+FROM gcr.io/distroless/static-debian12:nonroot
+
+COPY patchflow-image-scanner /usr/local/bin/patchflow-image-scanner
+
+ENTRYPOINT ["/usr/local/bin/patchflow-image-scanner"]
+CMD ["--help"]

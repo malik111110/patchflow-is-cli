@@ -1,0 +1,333 @@
+# PatchFlow Image Scanner — Quickstart
+
+`patchflow-image-scanner` is a native Go, OCI-first, digest-first, layer-aware
+container image scanner. It resolves an image, reconstructs its layered
+filesystem, detects the OS, catalogs OS packages with layer attribution, and
+emits a PatchFlow-native JSON or CycloneDX 1.6 SBOM.
+
+This guide gets you from zero to a working scan in under five minutes.
+
+---
+
+## 1. Install
+
+### Option A — Build from source (recommended for development)
+
+Requires Go 1.25+ and `make`.
+
+```bash
+cd /Users/digitalcenter/patchflow-is-cli
+make build          # produces ./patchflow-image-scanner
+./patchflow-image-scanner version
+```
+
+The `make build` target bakes `Version`, `Commit`, and `Date` into the binary
+via `-ldflags`, so `version` reports accurate provenance.
+
+### Option B — Run the distroless container image (no install)
+
+Built with Podman; works with Docker too. The image is `nonroot`,
+`distroless`, and CGo-free.
+
+```bash
+podman run --rm patchflow/image-scanner:latest version
+```
+
+To scan an image from the host, mount the Podman/Docker socket and the
+credential helper paths you need (see §4 below).
+
+### Option C — Pre-built release binary
+
+Download a tarball from the releases page for your platform
+(`linux_amd64`, `linux_arm64`, `macos_x86_64`, `macos_arm64`,
+`windows_amd64`, `windows_arm64`), extract it, and put
+`patchflow-image-scanner` on your `PATH`.
+
+---
+
+## 2. Your first scan
+
+Scan a public image from a registry. The default output is a human-readable
+table summarizing the image, OS, layers, and a sample of packages.
+
+```bash
+./patchflow-image-scanner scan alpine:3.20
+```
+
+Expected output (abridged):
+
+```
+Image:    index.docker.io/library/alpine:3.20
+Digest:   sha256:abcd...
+OS:       alpine 3.20
+Layers:   1
+Packages: 14
+
+By ecosystem:
+  os/alpine           14
+
+Packages (showing 14 of 14):
+  alpine-baselayout   3.6.5.0-r1    alpine
+  alpine-keys         2.4-r1        alpine
+  ...
+```
+
+### Show layer provenance
+
+Add `--show-layers` to see each layer's digest, creation time, and the
+`created_by` command (the `RUN`/`COPY` that introduced it). This is the basis
+for layer attribution on every package.
+
+```bash
+./patchflow-image-scanner scan alpine:3.20 --show-layers
+```
+
+---
+
+## 3. Supported image sources
+
+The scanner accepts five input forms. Pass a registry reference as a positional
+arg, or use `--input` for local archives/layouts.
+
+| Source        | Syntax                                          | Notes                                              |
+|---------------|-------------------------------------------------|----------------------------------------------------|
+| Registry tag  | `ghcr.io/org/api:1.2.3`                         | Default registry is Docker Hub (`alpine:3.20`).    |
+| Registry digest | `ghcr.io/org/api@sha256:...`                  | Digest is the canonical, content-addressed identity. |
+| Tarball       | `--input image.tar`                             | `docker save` / `podman save` / OCI archive.       |
+| OCI layout    | `--input ./oci-image/`                          | A directory containing an `oci-layout` + `index.json`. |
+| Docker daemon | `docker-daemon:myapp:latest`                    | Reads from the local Docker daemon API.            |
+| Podman daemon | `podman:myapp:latest`                           | Uses the Podman Docker-compatible socket.          |
+
+> **Tag is advisory, digest is identity.** When you pass a tag, the scanner
+> resolves and reports the canonical manifest digest. Always pin by digest in
+> CI/CD for reproducible scans.
+
+Examples:
+
+```bash
+# Pull by digest (reproducible)
+./patchflow-image-scanner scan ghcr.io/org/api@sha256:abc123... --format json
+
+# Scan a saved tarball offline
+docker save myapp:latest -o myapp.tar
+./patchflow-image-scanner scan --input myapp.tar --format cyclonedx -o sbom.json
+
+# Scan from the local Podman daemon
+./patchflow-image-scanner scan podman:myapp:latest
+
+# Select a platform from a multi-arch manifest
+./patchflow-image-scanner scan alpine:3.20 --platform linux/arm64
+```
+
+---
+
+## 4. Authentication for private registries
+
+The scanner uses [`google/go-containerregistry`](https://github.com/google/go-containerregistry)
+under the hood, so it honors the standard Docker credential chain:
+
+1. `~/.docker/config.json` (created by `docker login` / `podman login`)
+2. Credential helpers (`docker-credential-ecr-login`, `docker-credential-osxkeychain`, …)
+3. Environment variables for headless CI:
+   - `DOCKER_USERNAME` + `DOCKER_PASSWORD` — basic auth for any registry
+   - `GITHUB_TOKEN` — recommended for `ghcr.io`
+   - Cloud-specific helpers (e.g. `AWS_PROFILE` for ECR)
+
+Example for GHCR in CI:
+
+```bash
+echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_USER" --password-stdin
+./patchflow-image-scanner scan ghcr.io/org/api:1.2.3 --format json -o scan.json
+```
+
+When running the distroless container, mount the host's Docker config so the
+scanner can read cached credentials:
+
+```bash
+podman run --rm \
+  -v "$HOME/.docker:/nonroot/.docker:ro" \
+  -e DOCKER_CONFIG=/nonroot/.docker \
+  patchflow/image-scanner:latest scan ghcr.io/org/api:1.2.3
+```
+
+For Podman daemon scans inside the container, also mount the Podman socket:
+
+```bash
+podman run --rm \
+  -v "$XDG_RUNTIME_DIR/podman/podman.sock:/podman.sock:Z" \
+  -e DOCKER_HOST=unix:///podman.sock \
+  patchflow/image-scanner:latest scan podman:myapp:latest
+```
+
+---
+
+## 5. Output formats
+
+Every subcommand accepts `-f/--format` and `-o/--output`.
+
+| Command  | `-f` values                  | Default    |
+|----------|------------------------------|------------|
+| `scan`   | `table`, `json`, `cyclonedx` | `table`    |
+| `sbom`   | `cyclonedx`, `patchflow`     | `cyclonedx`|
+| `diff`   | `table`, `json`              | `table`    |
+
+The global `--json` flag forces JSON output for any subcommand regardless of
+`-f`, which is convenient in CI scripts.
+
+### Generate a CycloneDX 1.6 SBOM
+
+```bash
+./patchflow-image-scanner sbom debian:bookworm-slim -o sbom.cdx.json
+```
+
+The `sbom` command is purpose-built for SBOM emission and defaults to
+CycloneDX. Use `-f patchflow` for the PatchFlow-native envelope, which
+includes layer provenance and scan metadata on top of the package list.
+
+### Machine-readable scan result
+
+```bash
+./patchflow-image-scanner scan alpine:3.20 --format json -o scan.json
+# or equivalently:
+./patchflow-image-scanner scan alpine:3.20 --json -o scan.json
+```
+
+---
+
+## 6. Compare two image versions (`diff`)
+
+`diff` is the CI/CD delta command: it scans two images and reports only what
+changed — packages added, removed, or upgraded, plus layers introduced or
+removed. Each added/upgraded package carries the layer digest that introduced
+it, so you can point at the exact `RUN`/`COPY` to fix.
+
+```bash
+./patchflow-image-scanner diff alpine:3.19 alpine:3.20
+```
+
+Output (abridged):
+
+```
+Old: index.docker.io/library/alpine:3.19 (sha256:aaa...)
+New: index.docker.io/library/alpine:3.20 (sha256:bbb...)
+
+Upgraded packages (3):
+  ~ alpine-baselayout   3.6.4.0-r1 -> 3.6.5.0-r1  (alpine)
+    layer: sha256:ccc...
+  ...
+
+Layers added (1):
+  + sha256:ddd...
+    ADD file:abc...
+```
+
+For CI gating, emit JSON and parse it with `jq`:
+
+```bash
+./patchflow-image-scanner diff old@sha256:aaa new@sha256:bbb --format json -o delta.json
+jq '.added | length' delta.json     # number of new packages
+jq '.upgraded | length' delta.json  # number of version bumps
+```
+
+---
+
+## 7. Structured exit codes
+
+The scanner exits with structured codes so CI/CD can distinguish failure modes
+rather than treating every non-zero exit as identical.
+
+| Code | Meaning                       | CI action                       |
+|------|-------------------------------|---------------------------------|
+| `0`  | Scan completed, no blocking findings | Proceed                  |
+| `1`  | Blocking findings found       | Fail the build                  |
+| `2`  | Configuration error           | Fail (fix the invocation)       |
+| `3`  | Internal scanner error        | Alert / file a bug              |
+| `4`  | Network or registry error     | Retry with backoff              |
+| `5`  | Authentication error          | Fail (fix credentials)          |
+| `6`  | Timeout exceeded              | Retry with a larger `--timeout` |
+
+Example CI snippet that retries network errors but fails fast on auth:
+
+```bash
+./patchflow-image-scanner scan ghcr.io/org/api:$SHA --format json -o scan.json
+code=$?
+case $code in
+  0)   echo "scan ok" ;;
+  4|6) echo "transient error ($code), retrying" ; exit 2 ;;  # let CI retry
+  5)   echo "auth error, check credentials" ; exit 1 ;;
+  *)   echo "scan failed with code $code" ; exit 1 ;;
+esac
+```
+
+---
+
+## 8. Common flags
+
+| Flag                | Scope      | Description                                            |
+|---------------------|------------|--------------------------------------------------------|
+| `--json`            | global     | Force JSON output for any subcommand.                  |
+| `-q, --quiet`       | global     | Suppress non-essential output (scan time, package sample). |
+| `-v, --verbose`     | global     | Enable development-level logging.                      |
+| `--no-color`        | global     | Disable ANSI color output (auto-detected in CI).       |
+| `-f, --format`      | subcommand | Output format (see §5).                                |
+| `-o, --output`      | subcommand | Write to a file instead of stdout.                     |
+| `--input`           | `scan`, `sbom` | Local tarball or OCI layout path.                  |
+| `--platform`        | `scan`, `sbom`, `diff` | Select platform for multi-arch manifests (e.g. `linux/arm64`). |
+| `--timeout`         | `scan`, `sbom`, `diff` | Scan timeout (default `10m` for scan/sbom, `15m` for diff). |
+| `--show-layers`     | `scan`     | List layer provenance in the table output.             |
+
+---
+
+## 9. A 60-second CI/CD recipe
+
+Drop this into a CI step to scan every pushed image, emit a CycloneDX SBOM,
+and gate on the exit code.
+
+```bash
+set -euo pipefail
+
+IMAGE="ghcr.io/org/api:${GIT_SHA}"
+DIGEST="$(./patchflow-image-scanner scan "$IMAGE" --format json \
+            | jq -r '.image.digest')"
+
+# Pin by digest for a reproducible SBOM
+./patchflow-image-scanner sbom "$IMAGE@${DIGEST}" -f cyclonedx -o sbom.cdx.json
+
+# Delta vs the previously-scanned image (stored as prev-digest.txt)
+if [[ -f prev-digest.txt ]]; then
+  PREV="$(cat prev-digest.txt)"
+  ./patchflow-image-scanner diff "$IMAGE@${PREV}" "$IMAGE@${DIGEST}" \
+    --format json -o delta.json
+fi
+echo "$DIGEST" > prev-digest.txt
+```
+
+Upload `sbom.cdx.json` (and `delta.json` when present) as CI artifacts for
+auditability and downstream policy evaluation.
+
+---
+
+## 10. Verify the install
+
+```bash
+./patchflow-image-scanner version
+./patchflow-image-scanner --help
+./patchflow-image-scanner scan --help
+./patchflow-image-scanner scan alpine:3.20
+```
+
+If `version` reports `commit: dev` and `built: unknown`, you ran `go build`
+without the ldflags — use `make build` to embed provenance.
+
+---
+
+## Where to go next
+
+- **`scan --help`**, **`sbom --help`**, **`diff --help`** — full flag reference.
+- **`internal/scan/scan.go`** — the pipeline orchestration.
+- **`internal/image/resolver/`** — reference parsing and source dispatch.
+- **`internal/exitcode/`** — the full structured exit-code table.
+
+Phase 1 ships catalog + SBOM. Vulnerability matching, policy evaluation, and
+secret/hardening findings are wired into the model and will be activated in
+later phases without changing the CLI surface.
