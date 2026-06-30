@@ -16,7 +16,12 @@ import (
 	"github.com/patchflow/patchflow-is-cli/internal/catalog"
 	"github.com/patchflow/patchflow-is-cli/internal/catalog/apk"
 	"github.com/patchflow/patchflow-is-cli/internal/catalog/dpkg"
+	gocatalog "github.com/patchflow/patchflow-is-cli/internal/catalog/go"
+	"github.com/patchflow/patchflow-is-cli/internal/catalog/java"
+	"github.com/patchflow/patchflow-is-cli/internal/catalog/npm"
 	"github.com/patchflow/patchflow-is-cli/internal/catalog/osdetect"
+	"github.com/patchflow/patchflow-is-cli/internal/catalog/python"
+	"github.com/patchflow/patchflow-is-cli/internal/catalog/rust"
 	"github.com/patchflow/patchflow-is-cli/internal/filesystem/extractor"
 	"github.com/patchflow/patchflow-is-cli/internal/image/resolver"
 	"github.com/patchflow/patchflow-is-cli/internal/model"
@@ -51,6 +56,11 @@ func New() *Scanner {
 		Catalog: catalog.NewPipeline(
 			apk.New(),
 			dpkg.New(),
+			npm.New(),
+			python.New(),
+			java.New(),
+			gocatalog.New(),
+			rust.New(),
 		),
 	}
 }
@@ -111,7 +121,7 @@ func (s *Scanner) Scan(ctx context.Context, req Request) (*ScanOutput, error) {
 		Findings:  []model.Finding{},
 		Scanner: model.ScannerInfo{
 			Version:          version.Short(),
-			CatalogerVersion: "1",
+			CatalogerVersion: "2",
 		},
 		StartedAt: started,
 		EndedAt:   ended,

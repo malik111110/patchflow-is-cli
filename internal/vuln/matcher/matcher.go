@@ -71,6 +71,7 @@ type MatchResult struct {
 
 	// Package context (copied from the matched Package)
 	PackageName      string
+	PackageType      string
 	InstalledVersion string
 	LayerDigest      string
 	LayerCreatedBy   string
@@ -132,29 +133,92 @@ func (m *Matcher) MatchPackage(ctx context.Context, pkg model.Package, os model.
 		}
 	}
 
+	// Within a single package, the same CVE may be reported by multiple sources.
+	// Keep the most authoritative one.
 	deduped := deduplicate(all)
 	return m.filter(deduped), nil
 }
 
 // MatchAll runs MatchPackage for every package in a ScanResult and appends
-// Findings back to it. Returns the number of findings added.
+// deduplicated Findings back to it. Returns the number of findings added.
+//
+// Deduplication merges findings for the same (vulnerability, package, ecosystem)
+// pair that were discovered via different sources (e.g. package-lock.json and
+// node_modules). The highest-confidence match is kept and Locations from all
+// sources are merged.
 func (m *Matcher) MatchAll(ctx context.Context, result *model.ScanResult) (int, error) {
 	if result.OS == nil {
 		return 0, nil
 	}
 	os := *result.OS
-	count := 0
+	raw := make([]model.Finding, 0, len(result.Findings)+len(result.Packages))
 	for _, pkg := range result.Packages {
 		matches, err := m.MatchPackage(ctx, pkg, os)
 		if err != nil {
-			return count, err
+			return 0, err
 		}
 		for _, mr := range matches {
-			result.Findings = append(result.Findings, toFinding(mr))
-			count++
+			raw = append(raw, toFinding(mr))
 		}
 	}
-	return count, nil
+	deduped := dedupFindings(raw)
+	result.Findings = append(result.Findings, deduped...)
+	return len(deduped), nil
+}
+
+// dedupFindings merges findings for the same (vuln_id, package_name, ecosystem)
+// tuple, keeping the highest-confidence match and merging Locations from all
+// sources. This prevents duplicate CVE reports when a package is discovered
+// from both a lockfile and the installed tree.
+func dedupFindings(findings []model.Finding) []model.Finding {
+	type key struct {
+		vulnID, pkgName, ecosystem string
+	}
+	best := make(map[key]model.Finding, len(findings))
+	for _, f := range findings {
+		k := key{f.VulnerabilityID, f.PackageName, f.PackageType}
+		existing, ok := best[k]
+		if !ok {
+			best[k] = f
+			continue
+		}
+		// Keep the highest-confidence finding; merge Locations either way.
+		keep, drop := existing, f
+		if f.Confidence > existing.Confidence {
+			keep, drop = f, existing
+		}
+		keep.Locations = mergeLocations(keep.Locations, drop.Locations)
+		best[k] = keep
+	}
+	out := make([]model.Finding, 0, len(best))
+	for _, f := range best {
+		out = append(out, f)
+	}
+	return out
+}
+
+// mergeLocations returns a slice containing all unique locations from a and b,
+// preserving order from a.
+func mergeLocations(a, b []model.Location) []model.Location {
+	seen := make(map[string]bool, len(a)+len(b))
+	out := make([]model.Location, 0, len(a)+len(b))
+	for _, l := range a {
+		k := l.Path + "\x00" + l.LayerDigest
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, l)
+	}
+	for _, l := range b {
+		k := l.Path + "\x00" + l.LayerDigest
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, l)
+	}
+	return out
 }
 
 // ExplainVuln returns all affected-package rows for a vuln ID, regardless of
@@ -276,6 +340,7 @@ func buildResult(pkg model.Package, row db.AffectedRow, mt MatchType, conf int, 
 		FixedVersion:     row.FixedVersion,
 		AffectedRange:    row.AffectedRange,
 		PackageName:      pkg.Name,
+		PackageType:      pkg.Type,
 		InstalledVersion: pkg.Version,
 		LayerDigest:      pkg.LayerDigest,
 		LayerCreatedBy:   pkg.LayerCreatedBy,
@@ -342,9 +407,12 @@ func toFinding(mr MatchResult) model.Finding {
 		FixedVersion:    mr.FixedVersion,
 		PackageName:     mr.PackageName,
 		PackageVersion:  mr.InstalledVersion,
+		PackageType:     mr.PackageType,
 		LayerDigest:     mr.LayerDigest,
 		LayerCreatedBy:  mr.LayerCreatedBy,
+		Locations:       []model.Location{{Path: "", LayerDigest: mr.LayerDigest}},
 		Recommendation:  mr.Recommendation,
+		AdvisoryURL:     "",
 		DetectedAt:      time.Now().UTC(),
 	}
 }

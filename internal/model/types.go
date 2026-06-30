@@ -199,6 +199,7 @@ type Finding struct {
 	MatchType      string     `json:"match_type,omitempty"`
 	LayerDigest    string     `json:"layer_digest,omitempty"`
 	LayerCreatedBy string     `json:"layer_created_by,omitempty"`
+	Locations      []Location `json:"locations,omitempty"`
 	Evidence       []Evidence `json:"evidence,omitempty"`
 
 	Recommendation string    `json:"recommendation,omitempty"`

@@ -321,6 +321,39 @@ func TestMatchAll(t *testing.T) {
 	}
 }
 
+// TestMatchAllDeduplicatesAcrossSources verifies that the same package
+// discovered from multiple sources (e.g. lockfile + node_modules) produces a
+// single finding with merged locations.
+func TestMatchAllDeduplicatesAcrossSources(t *testing.T) {
+	database := openTestDB(t)
+	m := matcher.New(database, 70)
+
+	result := &model.ScanResult{
+		OS: &model.OperatingSystem{Name: "", VersionID: ""}, // language packages are distro-agnostic
+		Packages: []model.Package{
+			{Name: "lodash", Version: "4.17.20", Type: "npm", LayerDigest: "sha256:lockfile",
+				Locations: []model.Location{{Path: "/app/package-lock.json", LayerDigest: "sha256:lockfile"}}},
+			{Name: "lodash", Version: "4.17.20", Type: "npm", LayerDigest: "sha256:nodemod",
+				Locations: []model.Location{{Path: "/app/node_modules/lodash/package.json", LayerDigest: "sha256:nodemod"}}},
+		},
+	}
+
+	n, err := m.MatchAll(context.Background(), result)
+	if err != nil {
+		t.Fatalf("MatchAll: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("expected 1 deduplicated finding, got %d", n)
+	}
+	f := result.Findings[0]
+	if len(f.Locations) != 2 {
+		t.Errorf("expected 2 merged locations, got %d: %+v", len(f.Locations), f.Locations)
+	}
+	if f.Confidence != model.Confidence(95) {
+		t.Errorf("expected confidence 95, got %d", f.Confidence)
+	}
+}
+
 // TestExplainVuln verifies that ExplainVuln returns rows regardless of
 // MinConfidence and supports alias lookup.
 func TestExplainVuln(t *testing.T) {
