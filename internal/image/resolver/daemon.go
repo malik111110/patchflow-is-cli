@@ -1,19 +1,20 @@
 package resolver
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
 
+	"github.com/docker/docker/client"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/daemon"
 )
 
 // resolveDaemon resolves an image from a local Docker or Podman daemon via
-// the Docker-compatible API. Podman exposes a Docker-compatible socket; we
-// point the daemon client at it by setting DOCKER_HOST for the duration of
-// the call when podman is requested and no explicit host was provided.
+// the Docker-compatible API. It creates a Docker client pointed at the
+// correct socket without mutating the global DOCKER_HOST environment variable.
 func resolveDaemon(ref string, opts Options, podman bool) (*ResolvedImage, error) {
 	if ref == "" {
 		return nil, fmt.Errorf("daemon image reference is required (e.g. docker-daemon:api:latest)")
@@ -24,19 +25,20 @@ func resolveDaemon(ref string, opts Options, podman bool) (*ResolvedImage, error
 		return nil, fmt.Errorf("parse daemon ref %q: %w", ref, err)
 	}
 
-	// Podman: prefer the user's podman socket unless the caller overrode
-	// DockerHost. We honor an explicit DOCKER_HOST already in the env.
-	if podman {
-		if opts.DockerHost != "" {
-			_ = os.Setenv("DOCKER_HOST", opts.DockerHost)
-		} else if os.Getenv("DOCKER_HOST") == "" {
-			_ = os.Setenv("DOCKER_HOST", defaultPodmanSocket())
-		}
-	} else if opts.DockerHost != "" {
-		_ = os.Setenv("DOCKER_HOST", opts.DockerHost)
+	host := daemonHost(opts, podman)
+	cli, err := client.NewClientWithOpts(
+		client.WithHost(host),
+		client.WithAPIVersionNegotiation(),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create docker client for %s: %w", host, err)
 	}
+	defer cli.Close()
 
-	img, err := daemon.Image(tag)
+	ctx := context.Background()
+	cli.NegotiateAPIVersion(ctx)
+
+	img, err := daemon.Image(tag, daemon.WithClient(cli))
 	if err != nil {
 		which := "docker"
 		if podman {
@@ -50,6 +52,22 @@ func resolveDaemon(ref string, opts Options, podman bool) (*ResolvedImage, error
 		return nil, fmt.Errorf("compute digest for %s: %w", ref, err)
 	}
 	return buildIdentity(ref, tag.Context(), digest.String(), img, opts)
+}
+
+// daemonHost returns the Docker API socket host to use. The caller's explicit
+// DockerHost takes precedence, then an existing DOCKER_HOST env var, then the
+// default Podman socket for podman requests, and finally the Docker default.
+func daemonHost(opts Options, podman bool) string {
+	if opts.DockerHost != "" {
+		return opts.DockerHost
+	}
+	if env := os.Getenv("DOCKER_HOST"); env != "" {
+		return env
+	}
+	if podman {
+		return defaultPodmanSocket()
+	}
+	return client.DefaultDockerHost
 }
 
 // defaultPodmanSocket returns the most likely rootless Podman socket for the

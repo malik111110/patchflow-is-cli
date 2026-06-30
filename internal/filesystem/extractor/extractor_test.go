@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"path/filepath"
 	"testing"
@@ -69,6 +70,43 @@ func TestWhiteoutAndOpaque(t *testing.T) {
 	}
 }
 
+// TestSymlinkCycle verifies that Open detects a symlink cycle instead of
+// recursing until a stack overflow.
+func TestSymlinkCycle(t *testing.T) {
+	dir := t.TempDir()
+	v := &View{
+		entries: map[string]*model.FileEntry{
+			"/a": {Path: "/a", IsSymlink: true, LinkTarget: "/b"},
+			"/b": {Path: "/b", IsSymlink: true, LinkTarget: "/c"},
+			"/c": {Path: "/c", IsSymlink: true, LinkTarget: "/a"},
+		},
+		snapDir: dir,
+	}
+	if _, err := v.Open("/a"); err == nil {
+		t.Fatal("expected symlink cycle error")
+	}
+}
+
+// TestSymlinkTooManyHops verifies that Open aborts after too many hops.
+func TestSymlinkTooManyHops(t *testing.T) {
+	dir := t.TempDir()
+	entries := make(map[string]*model.FileEntry)
+	for i := 0; i < 50; i++ {
+		next := fmt.Sprintf("/%03d", i+1)
+		entries[fmt.Sprintf("/%03d", i)] = &model.FileEntry{
+			Path:        fmt.Sprintf("/%03d", i),
+			IsSymlink:   true,
+			LinkTarget:  next,
+			LayerDigest: "sha256:layer",
+		}
+	}
+	entries["/050"] = &model.FileEntry{Path: "/050", LayerDigest: "sha256:layer"}
+	v := &View{entries: entries, snapDir: dir}
+	if _, err := v.Open("/000"); err == nil {
+		t.Fatal("expected too many hops error")
+	}
+}
+
 // TestBuildFromRandomImage runs the full Build pipeline against a synthetic
 // random image to ensure layer extraction and provenance pairing works.
 func TestBuildFromRandomImage(t *testing.T) {
@@ -98,9 +136,11 @@ func TestBuildFromRandomImage(t *testing.T) {
 // --- helpers ---------------------------------------------------------------
 
 type tarEntry struct {
-	path    string
-	isDir   bool
-	content []byte
+	path       string
+	isDir      bool
+	isSymlink  bool
+	linkTarget string
+	content    []byte
 }
 
 // makeTarReader returns a reader over a tar stream built from entries.
@@ -122,11 +162,15 @@ func makeTarBytes(t *testing.T, entries []tarEntry) []byte {
 		if e.isDir {
 			hdr.Typeflag = tar.TypeDir
 			hdr.Size = 0
+		} else if e.isSymlink {
+			hdr.Typeflag = tar.TypeSymlink
+			hdr.Linkname = e.linkTarget
+			hdr.Size = 0
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			t.Fatalf("WriteHeader %s: %v", e.path, err)
 		}
-		if !e.isDir && len(e.content) > 0 {
+		if !e.isDir && !e.isSymlink && len(e.content) > 0 {
 			if _, err := tw.Write(e.content); err != nil {
 				t.Fatalf("Write %s: %v", e.path, err)
 			}

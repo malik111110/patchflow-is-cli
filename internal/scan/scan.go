@@ -1,11 +1,11 @@
-// Package scan orchestrates the full image scan pipeline: resolve the
-// image, reconstruct the layered filesystem, detect the OS, catalog
-// packages, and assemble a model.ScanResult. It is the single entry point
+// Package scan orchestrates the full image scan pipeline: resolve the image,
+// reconstruct the layered filesystem, detect the OS, catalog packages, match
+// vulnerabilities, and assemble a model.ScanResult. It is the single entry point
 // used by the CLI subcommands.
 //
-// Phase 1 produces a catalog + SBOM result with no vulnerability findings;
-// later phases insert the vulnerability matcher and policy evaluator between
-// cataloging and result assembly.
+// When Scanner.Matcher is set, the result includes vulnerability findings with
+// layer-blame recommendations. Phase 4 analyzers (secrets, hardening,
+// misconfiguration) always run and append their findings to the result.
 package scan
 
 import (

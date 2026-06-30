@@ -150,17 +150,32 @@ func (v *View) Get(path string) (*model.FileEntry, bool) {
 // the view (so /etc/os-release -> ../usr/lib/os-release works). Returns an
 // error for directories or deleted entries.
 func (v *View) Open(path string) (model.ContentReader, error) {
-	e, ok := v.Get(path)
+	return v.openWithSeen(path, make(map[string]int), 0)
+}
+
+// openWithSeen resolves symlinks iteratively. seen tracks how many times each
+// path has been visited; maxDepth limits the total hops to prevent runaway
+// chains or cycles.
+func (v *View) openWithSeen(path string, seen map[string]int, depth int) (model.ContentReader, error) {
+	const maxDepth = 40
+	if depth > maxDepth {
+		return nil, fmt.Errorf("open %q: too many symlink hops", path)
+	}
+	norm := normalize(path)
+	if seen[norm]++; seen[norm] > 1 {
+		return nil, fmt.Errorf("open %q: symlink cycle detected", path)
+	}
+
+	e, ok := v.Get(norm)
 	if !ok {
 		return nil, fmt.Errorf("open %q: not found", path)
 	}
 	if e.IsDir {
 		return nil, fmt.Errorf("open %q: is a directory", path)
 	}
-	// Follow symlinks within the view, with a bounded loop to catch cycles.
 	if e.IsSymlink {
-		target := resolveSymlink(path, e.LinkTarget)
-		return v.Open(target)
+		target := resolveSymlink(norm, e.LinkTarget)
+		return v.openWithSeen(target, seen, depth+1)
 	}
 	if e.Digest == "" {
 		return nil, fmt.Errorf("open %q: no content digest", path)
