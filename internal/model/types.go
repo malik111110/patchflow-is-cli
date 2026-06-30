@@ -109,6 +109,31 @@ type OperatingSystem struct {
 // output formatters. Returns VersionID.
 func (o OperatingSystem) Version() string { return o.VersionID }
 
+// ImageConfig is the normalized container image configuration used by the
+// secret, hardening, and misconfiguration analyzers. It mirrors the OCI
+// image config fields without depending on the go-containerregistry package.
+type ImageConfig struct {
+	User         string            `json:"user,omitempty"`
+	WorkingDir   string            `json:"working_dir,omitempty"`
+	Env          []string          `json:"env,omitempty"`
+	Entrypoint   []string          `json:"entrypoint,omitempty"`
+	Cmd          []string          `json:"cmd,omitempty"`
+	ExposedPorts []string          `json:"exposed_ports,omitempty"`
+	Volumes      []string          `json:"volumes,omitempty"`
+	Labels       map[string]string `json:"labels,omitempty"`
+	StopSignal   string            `json:"stop_signal,omitempty"`
+	Healthcheck  *Healthcheck      `json:"healthcheck,omitempty"`
+}
+
+// Healthcheck mirrors the OCI healthcheck configuration.
+type Healthcheck struct {
+	Test        []string `json:"test,omitempty"`
+	Interval    int64    `json:"interval,omitempty"`
+	Timeout     int64    `json:"timeout,omitempty"`
+	StartPeriod int64    `json:"start_period,omitempty"`
+	Retries     int      `json:"retries,omitempty"`
+}
+
 // --- Package catalog ------------------------------------------------------
 
 // Package is a discovered installable, OS or language, with layer
@@ -225,6 +250,7 @@ type Evidence struct {
 type ScanResult struct {
 	Image     ImageIdentity      `json:"image"`
 	OS        *OperatingSystem   `json:"os,omitempty"`
+	Config    *ImageConfig       `json:"config,omitempty"`
 	Layers    []LayerProvenance  `json:"layers"`
 	Packages  []Package          `json:"packages"`
 	Findings  []Finding          `json:"findings"`

@@ -13,6 +13,12 @@ import (
 	"fmt"
 	"time"
 
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+
+	"github.com/patchflow/patchflow-is-cli/internal/analysis/hardening"
+	"github.com/patchflow/patchflow-is-cli/internal/analysis/layerblame"
+	"github.com/patchflow/patchflow-is-cli/internal/analysis/misconfig"
+	"github.com/patchflow/patchflow-is-cli/internal/analysis/secrets"
 	"github.com/patchflow/patchflow-is-cli/internal/catalog"
 	"github.com/patchflow/patchflow-is-cli/internal/catalog/apk"
 	"github.com/patchflow/patchflow-is-cli/internal/catalog/dpkg"
@@ -111,11 +117,14 @@ func (s *Scanner) Scan(ctx context.Context, req Request) (*ScanOutput, error) {
 	}
 	stampLayerCreatedBy(pkgs, built.Layers)
 
+	imgConfig := extractImageConfig(ri.Image)
+
 	ended := time.Now().UTC()
 
 	result := &model.ScanResult{
 		Image:     ri.Identity,
 		OS:        osInfo,
+		Config:    imgConfig,
 		Layers:    built.Layers,
 		Packages:  pkgs,
 		Findings:  []model.Finding{},
@@ -141,6 +150,20 @@ func (s *Scanner) Scan(ctx context.Context, req Request) (*ScanOutput, error) {
 		}
 	}
 
+	// Phase 4: layer-blame recommendations for vulnerability findings.
+	layerblame.Analyze(result)
+
+	// Phase 4: secret, hardening, and misconfiguration analyzers.
+	if sec, err := secrets.New().Analyze(ctx, built.FS, result.Config); err == nil {
+		result.Findings = append(result.Findings, sec...)
+	}
+	if hard, err := hardening.New().Analyze(ctx, built.FS, result.Config, result.Layers); err == nil {
+		result.Findings = append(result.Findings, hard...)
+	}
+	if mis, err := misconfig.New().Analyze(ctx, result.Config, result.Image); err == nil {
+		result.Findings = append(result.Findings, mis...)
+	}
+
 	return &ScanOutput{Result: result, FS: built.FS}, nil
 }
 
@@ -149,6 +172,45 @@ func (s *Scanner) Scan(ctx context.Context, req Request) (*ScanOutput, error) {
 type ScanOutput struct {
 	Result *model.ScanResult
 	FS     *extractor.View
+}
+
+// extractImageConfig reads the OCI image config from the resolved image and
+// projects it into the PatchFlow-native model.ImageConfig shape used by the
+// Phase 4 secret / hardening / misconfiguration analyzers.
+func extractImageConfig(img v1.Image) *model.ImageConfig {
+	cfg, err := img.ConfigFile()
+	if err != nil || cfg == nil {
+		return nil
+	}
+	c := cfg.Config
+	out := &model.ImageConfig{
+		User:       c.User,
+		WorkingDir: c.WorkingDir,
+		Env:        append([]string(nil), c.Env...),
+		Entrypoint: append([]string(nil), c.Entrypoint...),
+		Cmd:        append([]string(nil), c.Cmd...),
+		StopSignal: c.StopSignal,
+		Labels:     make(map[string]string, len(c.Labels)),
+	}
+	for k, v := range c.Labels {
+		out.Labels[k] = v
+	}
+	for p := range c.ExposedPorts {
+		out.ExposedPorts = append(out.ExposedPorts, p)
+	}
+	for v := range c.Volumes {
+		out.Volumes = append(out.Volumes, v)
+	}
+	if c.Healthcheck != nil {
+		out.Healthcheck = &model.Healthcheck{
+			Test:        append([]string(nil), c.Healthcheck.Test...),
+			Interval:    int64(c.Healthcheck.Interval),
+			Timeout:     int64(c.Healthcheck.Timeout),
+			StartPeriod: int64(c.Healthcheck.StartPeriod),
+			Retries:     c.Healthcheck.Retries,
+		}
+	}
+	return out
 }
 
 // Close releases the filesystem snapshot. It is safe to call multiple times.

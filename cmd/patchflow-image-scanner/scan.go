@@ -273,7 +273,7 @@ func printScanTable(w io.Writer, res *model.ScanResult, quiet bool) error {
 		}
 	}
 
-	// Findings table (Phase 2).
+	// Findings table (Phase 2 + Phase 4).
 	if len(res.Findings) > 0 {
 		sorted := make([]model.Finding, len(res.Findings))
 		copy(sorted, res.Findings)
@@ -283,35 +283,70 @@ func printScanTable(w io.Writer, res *model.ScanResult, quiet bool) error {
 			if oi != oj {
 				return oi > oj
 			}
-			return sorted[i].PackageName < sorted[j].PackageName
+			if sorted[i].Type != sorted[j].Type {
+				return sorted[i].Type < sorted[j].Type
+			}
+			return sorted[i].ID < sorted[j].ID
 		})
 
-		// Summary counts.
-		counts := map[string]int{}
+		// Summary counts by severity and type.
+		sevCounts := map[string]int{}
+		typeCounts := map[string]int{}
 		for _, f := range sorted {
-			counts[string(f.Severity)]++
+			sevCounts[string(f.Severity)]++
+			typeCounts[string(f.Type)]++
 		}
 		fmt.Fprintf(w, "\nFindings: %d", len(sorted))
 		for _, sev := range []string{"CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"} {
-			if n := counts[sev]; n > 0 {
+			if n := sevCounts[sev]; n > 0 {
 				fmt.Fprintf(w, "  %s:%d", sev, n)
+			}
+		}
+		fmt.Fprintln(w)
+		for _, typ := range []string{"VULNERABILITY", "SECRET", "IMAGE_HARDENING", "MISCONFIGURATION"} {
+			if n := typeCounts[typ]; n > 0 {
+				fmt.Fprintf(w, "  %s:%d", typ, n)
 			}
 		}
 		fmt.Fprintln(w)
 
 		if !quiet {
-			tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "\nSEVERITY\tVULN ID\tPACKAGE\tINSTALLED\tFIXED IN\tCONF\tMATCH")
+			// Vulnerability block.
+			var vulns []model.Finding
+			var other []model.Finding
 			for _, f := range sorted {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
-					f.Severity, f.VulnerabilityID,
-					f.PackageName, f.PackageVersion,
-					f.FixedVersion,
-					f.Confidence,
-					f.MatchType,
-				)
+				if f.Type == model.FindingTypeVulnerability {
+					vulns = append(vulns, f)
+				} else {
+					other = append(other, f)
+				}
 			}
-			_ = tw.Flush()
+			if len(vulns) > 0 {
+				tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+				fmt.Fprintln(tw, "\nSEVERITY\tVULN ID\tPACKAGE\tINSTALLED\tFIXED IN\tCONF\tMATCH")
+				for _, f := range vulns {
+					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
+						f.Severity, f.VulnerabilityID,
+						f.PackageName, f.PackageVersion,
+						f.FixedVersion,
+						f.Confidence,
+						f.MatchType,
+					)
+				}
+				_ = tw.Flush()
+			}
+			if len(other) > 0 {
+				tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+				fmt.Fprintln(tw, "\nSEVERITY\tTYPE\tID\tTITLE\tDESCRIPTION")
+				for _, f := range other {
+					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
+						f.Severity, f.Type, f.ID,
+						truncate(f.Title, 40),
+						truncate(f.Description, 60),
+					)
+				}
+				_ = tw.Flush()
+			}
 		}
 	} else if scanVulns {
 		fmt.Fprintln(w, "\nFindings: 0  (no vulnerabilities matched)")
